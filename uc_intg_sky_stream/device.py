@@ -55,6 +55,7 @@ class SkyStreamDevice(PollingDevice):
         self._device_config = device_config
         self._client: SkyRemoteClient | None = None
         self._connect_lock: asyncio.Lock = asyncio.Lock()
+        self._lifecycle_lock: asyncio.Lock = asyncio.Lock()  # serialises connect()/disconnect()
         self._send_lock: asyncio.Lock = asyncio.Lock()  # one key command in flight
         self._state: str = STATE_OFF
         self._bind_failures: int = 0
@@ -82,6 +83,10 @@ class SkyStreamDevice(PollingDevice):
         return self._state
 
     # -- connection lifecycle (TV-off pattern, rule 14) ---------------
+    async def connect(self) -> bool:
+        async with self._lifecycle_lock:
+            return await super().connect()
+
     async def establish_connection(self) -> SkyRemoteClient:
         async with self._connect_lock:
             if self._client is None:
@@ -136,12 +141,13 @@ class SkyStreamDevice(PollingDevice):
         self.push_update()
 
     async def disconnect(self) -> None:
-        async with self._connect_lock:
-            if self._client is not None:
-                await self._client.disconnect()
-                self._client = None
-        self._state = STATE_OFF
-        await super().disconnect()
+        async with self._lifecycle_lock:
+            async with self._connect_lock:
+                if self._client is not None:
+                    await self._client.disconnect()
+                    self._client = None
+            self._state = STATE_OFF
+            await super().disconnect()
 
     # -- commands ------------------------------------------------------
     async def send_key(self, key: str) -> bool:
